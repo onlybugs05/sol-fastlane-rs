@@ -6,10 +6,10 @@ use serde_json::json;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FeeUrgency {
-    Low,     // 25th percentile
-    Medium,  // 50th percentile
-    High,    // 75th percentile
-    Turbo,   // 90th percentile
+    Low,        // 25th percentile
+    Medium,     // 50th percentile
+    High,       // 75th percentile
+    Turbo,      // 90th percentile
     MaxLanding, // 99th percentile
 }
 
@@ -23,6 +23,7 @@ impl DynamicFeeEstimator {
     pub fn new() -> Self {
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_millis(4000))
+            .redirect(reqwest::redirect::Policy::none())
             .tcp_nodelay(true)
             .build()
             .unwrap_or_default();
@@ -68,7 +69,11 @@ impl DynamicFeeEstimator {
         let fees_array = body
             .get("result")
             .and_then(|r| r.as_array())
-            .ok_or_else(|| FastlaneError::ParseError("Missing result array in getRecentPrioritizationFees".to_string()))?;
+            .ok_or_else(|| {
+                FastlaneError::ParseError(
+                    "Missing result array in getRecentPrioritizationFees".to_string(),
+                )
+            })?;
 
         if fees_array.is_empty() {
             return Ok(PriorityFeePercentiles {

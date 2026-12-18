@@ -98,26 +98,39 @@ Evaluated against live Solana mainnet-beta under node degradation stress-tests (
 cargo build --release
 ```
 
-### 2. Benchmark Multiple RPC Endpoints
+### 2. Start the Drop-In RPC Proxy (`sol-fastlane serve`)
+Point any client (`@solana/web3.js`, `@solana/kit`, Python `solders`, Anchor CLI, bots) at `http://127.0.0.1:8899` without rewriting networking code:
+```bash
+cargo run --release -p sol-fastlane-cli -- serve \
+  --bind 127.0.0.1:8899 \
+  --endpoints "https://mainnet.helius-rpc.com/?api-key=YOUR_KEY,https://api.mainnet-beta.solana.com"
+```
+- **JSON-RPC Proxy:** `POST http://127.0.0.1:8899/` (single + batch requests, short-TTL read cache, cancellation-safe singleflight deduplication, 429 cooldown failover, zero-retry deterministic TX reverts, 4 MiB body limit)
+- **Status JSON:** `GET http://127.0.0.1:8899/api/v1/status` (redacted upstream URLs)
+- **Prometheus Metrics:** `GET http://127.0.0.1:8899/metrics` (escaped labels)
+- **Health Check:** `GET http://127.0.0.1:8899/healthz`
+- **Optional Auth:** pass `--api-key <SECRET>` or set `FASTLANE_API_KEY` (required recommended when binding beyond loopback)
+
+### 3. Benchmark Multiple RPC Endpoints
 Measure HTTP RTT, commitment latency, and slot lag across providers:
 ```bash
 cargo run -p sol-fastlane-cli -- probe --endpoints "https://api.mainnet-beta.solana.com,https://rpc.ankr.com/solana" --count 3
 ```
 
-### 3. Test Automatic Failover Rerouting
+### 4. Test Automatic Failover Rerouting
 Simulates an immediate failover from an unreachable/degraded node to a healthy backup:
 ```bash
 cargo run -p sol-fastlane-cli -- failover
 ```
 
-### 4. Fetch Real-Time Priority Fee Percentiles
+### 5. Fetch Real-Time Priority Fee Percentiles
 Calculates P25, P50, P75, P90, and P99 fee distributions for optimal landing:
 ```bash
 cargo run -p sol-fastlane-cli -- fees --rpc "https://api.mainnet-beta.solana.com"
 ```
 
-### 5. Benchmark DEX Route Latency
-Benchmarks Jupiter route quote latency and verifies if execution fits in the ~400ms leader window:
+### 6. Benchmark DEX Route Latency
+Benchmarks Jupiter Swap API v1 (`api.jup.ag/swap/v1`, optional `JUPITER_API_KEY` env var) route quote latency and verifies if execution fits in the ~400ms leader window:
 ```bash
 cargo run -p sol-fastlane-cli -- jupiter --amount 1000000000 --iterations 5
 ```

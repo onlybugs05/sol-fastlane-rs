@@ -1,0 +1,22 @@
+[package]
+name = "sol-fastlane-proxy"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Drop-in JSON-RPC failover proxy, singleflight read cache, and Prometheus exporter for Solana"
+repository.workspace = true
+
+[dependencies]
+sol-fastlane-core = { path = "../sol-fastlane-core" }
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+dashmap = "6.2"
+parking_lot = "0.12"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tracing = "0.1"
+
+[dev-dependencies]
+reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
+tower = { version = "0.5", features = ["util"] }

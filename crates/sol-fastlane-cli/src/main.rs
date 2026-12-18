@@ -2,16 +2,19 @@ use clap::{Parser, Subcommand};
 use comfy_table::presets::UTF8_FULL;
 use comfy_table::{Cell, Color, ContentArrangement, Table};
 use sol_fastlane_core::{
-    DynamicConnectionPool, DynamicFeeEstimator, EndpointConfig, FeeUrgency, JupiterForecastEngine,
-    JupiterQuoteParams, PoolConfig, RpcProbe, SOL_MINT, USDC_MINT,
+    redact_url, DynamicConnectionPool, DynamicFeeEstimator, EndpointConfig, FeeUrgency,
+    JupiterForecastEngine, JupiterQuoteParams, PoolConfig, RpcProbe, SOL_MINT, USDC_MINT,
 };
+use sol_fastlane_proxy::{serve as serve_proxy, ProxyState, RpcCache};
+use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Parser, Debug)]
 #[command(name = "sol-fastlane")]
 #[command(author = "Hrushikesh Jetti <onlybugs05@gmail.com>")]
 #[command(version = "0.1.0")]
-#[command(about = "Sub-Millisecond RPC & DEX Route Latency Engine for Solana", long_about = None)]
+#[command(about = "Low-latency Solana RPC routing pool, caching proxy, and fee/DEX probe CLI")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -21,7 +24,7 @@ struct Cli {
 enum Commands {
     /// Benchmark latency and health across RPC endpoints
     Probe {
-        /// RPC endpoints to benchmark (comma-separated or multiple flags)
+        /// RPC endpoints to benchmark (comma-separated or repeated)
         #[arg(
             short,
             long,
@@ -34,7 +37,7 @@ enum Commands {
         count: usize,
     },
 
-    /// Benchmark live DEX route quote latency via Jupiter API
+    /// Benchmark live DEX route quote latency via Jupiter Swap API v1
     Jupiter {
         /// Input token mint
         #[arg(long, default_value = SOL_MINT)]
@@ -42,7 +45,7 @@ enum Commands {
         /// Output token mint
         #[arg(long, default_value = USDC_MINT)]
         output_mint: String,
-        /// Trade amount (in base units, e.g. lamports)
+        /// Trade amount in base units (e.g. lamports)
         #[arg(long, default_value_t = 1_000_000_000)]
         amount: u64,
         /// Number of quote probes
@@ -57,7 +60,7 @@ enum Commands {
         rpc: String,
     },
 
-    /// Run continuous live monitoring and connection pool router
+    /// Run continuous live RPC pool monitor until Ctrl+C
     Monitor {
         /// Comma-separated list of RPC endpoints
         #[arg(
@@ -72,9 +75,33 @@ enum Commands {
         interval_ms: u64,
     },
 
-    /// Test sub-millisecond dynamic RPC failover in real-time
+    /// Run the drop-in JSON-RPC failover and caching proxy
+    Serve {
+        /// Listen address for the proxy
+        #[arg(short, long, default_value = "127.0.0.1:8899")]
+        bind: String,
+        /// Comma-separated upstream RPC URLs (http/https)
+        #[arg(
+            short,
+            long,
+            value_delimiter = ',',
+            default_value = "https://api.mainnet-beta.solana.com,https://rpc.ankr.com/solana"
+        )]
+        endpoints: Vec<String>,
+        /// HTTP probe interval in milliseconds
+        #[arg(short, long, default_value_t = 1500)]
+        interval_ms: u64,
+        /// Optional API key required via Authorization: Bearer or x-api-key header (or FASTLANE_API_KEY env var)
+        #[arg(long)]
+        api_key: Option<String>,
+        /// Disable WebSocket slotSubscribe probes
+        #[arg(long, default_value_t = false)]
+        no_ws_probes: bool,
+    },
+
+    /// Verify live RPC failover from an unreachable primary to a healthy backup
     Failover {
-        /// Primary RPC endpoint (e.g. simulated degraded node or public endpoint)
+        /// Primary RPC endpoint
         #[arg(long, default_value = "https://unreachable-mock-node.solana.com")]
         primary: String,
         /// Failover backup RPC endpoint
@@ -90,7 +117,11 @@ async fn main() -> anyhow::Result<()> {
 
     match cli.command {
         Commands::Probe { endpoints, count } => {
-            println!("🚀 sol-fastlane: Benchmarking {} RPC endpoints ({} iterations)...\n", endpoints.len(), count);
+            println!(
+                "sol-fastlane probe: {} endpoint(s), {} iteration(s)\n",
+                endpoints.len(),
+                count
+            );
 
             let mut table = Table::new();
             table
@@ -130,9 +161,10 @@ async fn main() -> anyhow::Result<()> {
                     tokio::time::sleep(Duration::from_millis(150)).await;
                 }
 
+                let display_url = redact_url(&url);
                 if latencies.is_empty() {
                     table.add_row(vec![
-                        Cell::new(&url),
+                        Cell::new(&display_url),
                         Cell::new("-"),
                         Cell::new("ERR"),
                         Cell::new("ERR"),
@@ -152,7 +184,7 @@ async fn main() -> anyhow::Result<()> {
                     };
 
                     table.add_row(vec![
-                        Cell::new(&url),
+                        Cell::new(&display_url),
                         Cell::new(last_slot.to_string()),
                         Cell::new(format!("{:.1}", avg)),
                         Cell::new(format!("{:.1}", min)),
@@ -171,7 +203,7 @@ async fn main() -> anyhow::Result<()> {
             amount,
             iterations,
         } => {
-            println!("⚡ sol-fastlane: Benchmarking Jupiter Route Quote Latency...\n");
+            println!("sol-fastlane jupiter: benchmarking quote latency via api.jup.ag/swap/v1\n");
             let engine = JupiterForecastEngine::new(None);
             let params = JupiterQuoteParams {
                 input_mint,
@@ -200,9 +232,9 @@ async fn main() -> anyhow::Result<()> {
                     rtts.push(sample.quote_rtt_ms);
                     let safe = engine.is_executable_in_window(sample.quote_rtt_ms, 150.0, 400.0);
                     let safe_cell = if safe {
-                        Cell::new("YES (Fits)").fg(Color::Green)
+                        Cell::new("YES").fg(Color::Green)
                     } else {
-                        Cell::new("NO (Tight)").fg(Color::Yellow)
+                        Cell::new("NO").fg(Color::Yellow)
                     };
 
                     table.add_row(vec![
@@ -220,7 +252,8 @@ async fn main() -> anyhow::Result<()> {
                         Cell::new("0"),
                         Cell::new("0"),
                         Cell::new("NO").fg(Color::Red),
-                        Cell::new(sample.error_msg.unwrap_or_else(|| "ERR".to_string())).fg(Color::Red),
+                        Cell::new(sample.error_msg.unwrap_or_else(|| "ERR".to_string()))
+                            .fg(Color::Red),
                     ]);
                 }
                 tokio::time::sleep(Duration::from_millis(250)).await;
@@ -232,12 +265,12 @@ async fn main() -> anyhow::Result<()> {
                 let avg = rtts.iter().sum::<f64>() / rtts.len() as f64;
                 let min = rtts.iter().cloned().fold(f64::INFINITY, f64::min);
                 let max = rtts.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-                println!("📊 Summary: Avg: {:.1}ms | Min: {:.1}ms | Max: {:.1}ms", avg, min, max);
+                println!("avg: {:.1}ms | min: {:.1}ms | max: {:.1}ms", avg, min, max);
             }
         }
 
         Commands::Fees { rpc } => {
-            println!("💎 sol-fastlane: Querying real-time priority fees on {}...\n", rpc);
+            println!("sol-fastlane fees: {}\n", redact_url(&rpc));
             let estimator = DynamicFeeEstimator::new();
             let p = estimator.fetch_percentiles(&rpc, None).await?;
 
@@ -245,79 +278,88 @@ async fn main() -> anyhow::Result<()> {
             table
                 .load_preset(UTF8_FULL)
                 .set_content_arrangement(ContentArrangement::Dynamic)
-                .set_header(vec!["Percentile / Level", "Fee (micro-lamports / CU)", "Urgency Strategy"]);
+                .set_header(vec!["Level", "micro-lamports / CU", "Urgency"]);
 
             table.add_row(vec!["Min", &p.min.to_string(), "Base"]);
-            table.add_row(vec!["P25", &p.p25.to_string(), "Low urgency"]);
-            table.add_row(vec!["P50", &p.p50.to_string(), "Standard / Medium"]);
-            table.add_row(vec!["P75", &p.p75.to_string(), "High Priority"]);
-            table.add_row(vec!["P90", &p.p90.to_string(), "Turbo (Fast Landing)"]);
-            table.add_row(vec!["P99", &p.p99.to_string(), "Max Landing (Contested)"]);
+            table.add_row(vec!["P25", &p.p25.to_string(), "Low"]);
+            table.add_row(vec!["P50", &p.p50.to_string(), "Medium"]);
+            table.add_row(vec!["P75", &p.p75.to_string(), "High"]);
+            table.add_row(vec!["P90", &p.p90.to_string(), "Turbo"]);
+            table.add_row(vec!["P99", &p.p99.to_string(), "MaxLanding"]);
             table.add_row(vec!["Max", &p.max.to_string(), "Ceiling"]);
 
             println!("{table}");
-            println!("Target Slot: {} | Recent Block Sample Count: {}", p.slot, p.sample_count);
+            println!("slot: {} | samples: {}", p.slot, p.sample_count);
             println!(
-                "Recommended Turbo Fee: {} micro-lamports/CU",
+                "recommended turbo fee: {} micro-lamports/CU",
                 estimator.recommend_fee(&p, FeeUrgency::Turbo)
             );
         }
 
-        Commands::Monitor { endpoints, interval_ms } => {
-            println!("📡 sol-fastlane: Starting Dynamic Connection Pool live monitor...\n");
+        Commands::Monitor {
+            endpoints,
+            interval_ms,
+        } => {
             let pool_cfg = PoolConfig {
                 probe_interval_ms: interval_ms,
                 ..Default::default()
             };
 
             let pool = DynamicConnectionPool::new(pool_cfg);
-            for ep in endpoints {
-                pool.add_endpoint(EndpointConfig::new(ep.clone(), ep));
+            for (idx, ep) in endpoints.into_iter().enumerate() {
+                pool.try_add_endpoint(EndpointConfig::new(format!("rpc-{}", idx + 1), ep))?;
             }
 
             let handle = pool.start_background_probes();
+            let mut cycle: u64 = 0;
 
-            // Run 5 monitor update cycles for demo/verification
-            for cycle in 1..=5 {
-                tokio::time::sleep(Duration::from_millis(interval_ms + 100)).await;
-                let scores = pool.get_health_scores();
+            loop {
+                cycle += 1;
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {
+                        println!("\nstopping monitor");
+                        break;
+                    }
+                    _ = tokio::time::sleep(Duration::from_millis(interval_ms + 100)) => {
+                        let scores = pool.get_health_scores();
+                        println!("--- cycle {} (ctrl-c to exit) ---", cycle);
+                        let mut table = Table::new();
+                        table
+                            .load_preset(UTF8_FULL)
+                            .set_content_arrangement(ContentArrangement::Dynamic)
+                            .set_header(vec![
+                                "Node",
+                                "Score",
+                                "Avg RTT (ms)",
+                                "P95 RTT (ms)",
+                                "Slot",
+                                "Lag",
+                                "Circuit",
+                            ]);
 
-                println!("--- [Cycle #{}] Live Pool State ---", cycle);
-                let mut table = Table::new();
-                table
-                    .load_preset(UTF8_FULL)
-                    .set_content_arrangement(ContentArrangement::Dynamic)
-                    .set_header(vec![
-                        "Node",
-                        "Health Score",
-                        "Avg RTT (ms)",
-                        "P95 RTT (ms)",
-                        "Slot",
-                        "Slot Lag",
-                        "State",
-                    ]);
+                        for s in &scores {
+                            let state_cell = if s.is_healthy {
+                                Cell::new(format!("{:?}", s.circuit_state)).fg(Color::Green)
+                            } else {
+                                Cell::new(format!("{:?}", s.circuit_state)).fg(Color::Red)
+                            };
 
-                for s in &scores {
-                    let state_cell = if s.is_healthy {
-                        Cell::new("ACTIVE").fg(Color::Green)
-                    } else {
-                        Cell::new("DEGRADED").fg(Color::Red)
-                    };
+                            table.add_row(vec![
+                                Cell::new(&s.name),
+                                Cell::new(format!("{:.1}", s.score)),
+                                Cell::new(format!("{:.1}", s.avg_rtt_ms)),
+                                Cell::new(format!("{:.1}", s.p95_rtt_ms)),
+                                Cell::new(s.last_slot.to_string()),
+                                Cell::new(s.slot_lag.to_string()),
+                                state_cell,
+                            ]);
+                        }
+                        println!("{table}\n");
 
-                    table.add_row(vec![
-                        Cell::new(&s.name),
-                        Cell::new(format!("{:.1}/100", s.score)),
-                        Cell::new(format!("{:.1}", s.avg_rtt_ms)),
-                        Cell::new(format!("{:.1}", s.p95_rtt_ms)),
-                        Cell::new(s.last_slot.to_string()),
-                        Cell::new(s.slot_lag.to_string()),
-                        state_cell,
-                    ]);
-                }
-                println!("{table}\n");
-
-                if let Some(best) = pool.get_best_endpoint() {
-                    println!("🎯 Optimal Fastlane Route: {} ({})\n", best.name, best.http_url);
+                        if let Some(best) = pool.get_best_endpoint() {
+                            println!("active route: {} ({})\n", best.name, redact_url(&best.http_url));
+                        }
+                    }
                 }
             }
 
@@ -325,8 +367,96 @@ async fn main() -> anyhow::Result<()> {
             let _ = handle.await;
         }
 
+        Commands::Serve {
+            bind,
+            endpoints,
+            interval_ms,
+            api_key,
+            no_ws_probes,
+        } => {
+            let bind_addr: SocketAddr = bind.parse()?;
+            let api_key = api_key
+                .or_else(|| std::env::var("FASTLANE_API_KEY").ok())
+                .filter(|k| !k.is_empty());
+
+            if !bind_addr.ip().is_loopback() && api_key.is_none() {
+                eprintln!(
+                    "warning: binding non-loopback address {} without --api-key exposes RPC quota",
+                    bind_addr
+                );
+            }
+
+            let pool_cfg = PoolConfig {
+                probe_interval_ms: interval_ms,
+                max_slot_lag: 3,
+                failover_retries: 2,
+                request_timeout_ms: 3000,
+            };
+            let pool = DynamicConnectionPool::new(pool_cfg);
+
+            println!("sol-fastlane proxy");
+            for (idx, url) in endpoints.into_iter().enumerate() {
+                let cfg = EndpointConfig::new(format!("rpc-{}", idx + 1), url);
+                let redacted = redact_url(&cfg.http_url);
+                let name = cfg.name.clone();
+                pool.try_add_endpoint(cfg)?;
+                println!("  upstream  {:<8} {}", name, redacted);
+            }
+
+            if pool.stats().total_endpoints == 0 {
+                anyhow::bail!("no upstream RPC endpoints configured");
+            }
+
+            pool.probe_all_nodes().await;
+            let probe_handle = pool.start_background_probes();
+            let ws_handles = if no_ws_probes {
+                Vec::new()
+            } else {
+                pool.start_ws_probes()
+            };
+
+            let fee_estimator = DynamicFeeEstimator::new();
+            let initial_fees = if let Some(best) = pool.get_best_endpoint() {
+                fee_estimator
+                    .fetch_percentiles(&best.http_url, None)
+                    .await
+                    .ok()
+            } else {
+                None
+            };
+
+            println!();
+            println!("  rpc       http://{}/", bind_addr);
+            println!("  status    http://{}/api/v1/status", bind_addr);
+            println!("  metrics   http://{}/metrics", bind_addr);
+            println!("  health    http://{}/healthz", bind_addr);
+            println!(
+                "  auth      {}",
+                if api_key.is_some() {
+                    "enabled"
+                } else {
+                    "disabled (loopback)"
+                }
+            );
+            println!("\npress ctrl-c to stop");
+
+            let state = ProxyState {
+                pool: Arc::clone(&pool),
+                cache: Arc::new(RpcCache::new()),
+                fee_estimator,
+                latest_fees: Arc::new(parking_lot::RwLock::new(initial_fees)),
+                api_key,
+            };
+
+            serve_proxy(bind_addr, state).await?;
+            pool.stop();
+            let _ = probe_handle.await;
+            for h in ws_handles {
+                h.abort();
+            }
+        }
+
         Commands::Failover { primary, backup } => {
-            println!("🔄 sol-fastlane: Simulating Dynamic Connection Pool Failover...\n");
             let pool_cfg = PoolConfig {
                 failover_retries: 2,
                 request_timeout_ms: 1500,
@@ -334,59 +464,57 @@ async fn main() -> anyhow::Result<()> {
             };
 
             let pool = DynamicConnectionPool::new(pool_cfg);
-            pool.add_endpoint(EndpointConfig::new("Primary (Degraded/Down)", &primary));
-            pool.add_endpoint(EndpointConfig::new("Backup (Healthy Node)", &backup));
+            pool.try_add_endpoint(EndpointConfig::new("primary", &primary))?;
+            pool.try_add_endpoint(EndpointConfig::new("backup", &backup))?;
 
-            println!("1. Probing initial node cluster health...");
             pool.probe_all_nodes().await;
-
             let scores = pool.get_health_scores();
             let mut table = Table::new();
             table
                 .load_preset(UTF8_FULL)
                 .set_content_arrangement(ContentArrangement::Dynamic)
-                .set_header(vec!["Endpoint", "Status", "Score", "RTT (ms)"]);
+                .set_header(vec!["Endpoint", "Circuit", "Score", "Avg RTT (ms)"]);
 
             for s in &scores {
                 let status_cell = if s.is_healthy {
-                    Cell::new("HEALTHY").fg(Color::Green)
+                    Cell::new(format!("{:?}", s.circuit_state)).fg(Color::Green)
                 } else {
-                    Cell::new("DEGRADED/DEAD").fg(Color::Red)
+                    Cell::new(format!("{:?}", s.circuit_state)).fg(Color::Red)
                 };
                 table.add_row(vec![
                     Cell::new(&s.name),
                     status_cell,
-                    Cell::new(format!("{:.1}/100", s.score)),
+                    Cell::new(format!("{:.1}", s.score)),
                     Cell::new(format!("{:.1}", s.avg_rtt_ms)),
                 ]);
             }
             println!("{table}\n");
 
-            println!("2. Dispatching live RPC query: `get_latest_blockhash()`...");
             let start = std::time::Instant::now();
             match pool.get_latest_blockhash().await {
                 Ok(blockhash) => {
-                    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-                    println!("   ✅ Success via Automatic Failover!");
-                    println!("   - Blockhash: {}", blockhash);
-                    println!("   - Failover Latency: {:.1}ms", elapsed_ms);
+                    println!(
+                        "getLatestBlockhash ok ({:.1}ms): {}",
+                        start.elapsed().as_secs_f64() * 1000.0,
+                        blockhash
+                    );
                 }
                 Err(e) => {
-                    println!("   ❌ Failover failed: {}", e);
+                    println!("getLatestBlockhash failed: {}", e);
                 }
             }
 
-            println!("\n3. Dispatching live RPC query: `get_slot()`...");
             let start = std::time::Instant::now();
             match pool.get_slot().await {
                 Ok(slot) => {
-                    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-                    println!("   ✅ Success via Automatic Failover!");
-                    println!("   - Current Cluster Slot: {}", slot);
-                    println!("   - Failover Latency: {:.1}ms", elapsed_ms);
+                    println!(
+                        "getSlot ok ({:.1}ms): {}",
+                        start.elapsed().as_secs_f64() * 1000.0,
+                        slot
+                    );
                 }
                 Err(e) => {
-                    println!("   ❌ Failover failed: {}", e);
+                    println!("getSlot failed: {}", e);
                 }
             }
         }

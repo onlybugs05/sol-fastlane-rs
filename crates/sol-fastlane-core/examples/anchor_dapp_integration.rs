@@ -52,7 +52,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 6. Compute real-time priority fee percentiles
     if let Some(best) = pool.get_best_endpoint() {
         println!("\n--- Real-Time Dynamic Priority Fee Optimization ---");
-        println!("Routing to lowest latency endpoint: {} ({})", best.name, best.http_url);
+        println!(
+            "Routing to lowest latency endpoint: {} ({})",
+            best.name, best.http_url
+        );
 
         let fee_estimator = DynamicFeeEstimator::new();
         match fee_estimator.fetch_percentiles(&best.http_url, None).await {

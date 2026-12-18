@@ -1,4 +1,5 @@
 use crate::error::{FastlaneError, Result};
+use crate::redact::redact_url;
 use crate::types::RpcLatencySample;
 use chrono::Utc;
 use serde_json::json;
@@ -16,6 +17,7 @@ impl RpcProbe {
     pub fn new(name: impl Into<String>, endpoint: impl Into<String>) -> Self {
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_millis(5000))
+            .redirect(reqwest::redirect::Policy::none())
             .tcp_nodelay(true)
             .build()
             .unwrap_or_default();
@@ -78,10 +80,7 @@ impl RpcProbe {
                     });
                 }
 
-                let slot = body
-                    .get("result")
-                    .and_then(|r| r.as_u64())
-                    .unwrap_or(0);
+                let slot = body.get("result").and_then(|r| r.as_u64()).unwrap_or(0);
 
                 Ok(RpcLatencySample {
                     endpoint: self.endpoint.clone(),
@@ -100,7 +99,7 @@ impl RpcProbe {
                 slot: 0,
                 commitment_ms: rtt_ms,
                 is_ok: false,
-                error_msg: Some(e.to_string()),
+                error_msg: Some(redact_url(&e.to_string())),
             }),
         }
     }
@@ -149,7 +148,7 @@ impl RpcProbe {
                 slot: 0,
                 commitment_ms: rtt_ms,
                 is_ok: false,
-                error_msg: Some(e.to_string()),
+                error_msg: Some(redact_url(&e.to_string())),
             }),
         }
     }

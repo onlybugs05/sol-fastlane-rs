@@ -13,12 +13,13 @@ path = "src/main.rs"
 
 [dependencies]
 sol-fastlane-core = { path = "../sol-fastlane-core" }
+sol-fastlane-proxy = { path = "../sol-fastlane-proxy" }
 tokio = { version = "1", features = ["full"] }
 clap = { version = "4.5", features = ["derive"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 comfy-table = "7.1"
-crossterm = "0.28"
 chrono = "0.4"
 anyhow = "1.0"
+parking_lot = "0.12"
 

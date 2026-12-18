@@ -42,7 +42,10 @@ impl WsSlotProbe {
 
             // Security check: validate websocket protocol scheme
             if !ws_url.starts_with("ws://") && !ws_url.starts_with("wss://") {
-                error!("Invalid WebSocket scheme for URL: {}. Must start with ws:// or wss://", ws_url);
+                error!(
+                    "Invalid WebSocket scheme for URL: {}. Must start with ws:// or wss://",
+                    ws_url
+                );
                 return;
             }
 
@@ -140,12 +143,13 @@ impl WsSlotProbe {
 
     /// Helper to test if WS endpoint connects and completes handshake.
     pub async fn test_connection(&self) -> Result<()> {
-        let (ws_stream, _) = connect_async(&self.ws_url)
-            .await
-            .map_err(|e| FastlaneError::WebSocket {
-                endpoint: self.endpoint.clone(),
-                message: e.to_string(),
-            })?;
+        let (ws_stream, _) =
+            connect_async(&self.ws_url)
+                .await
+                .map_err(|e| FastlaneError::WebSocket {
+                    endpoint: self.endpoint.clone(),
+                    message: e.to_string(),
+                })?;
         let (mut write, _) = ws_stream.split();
         let _ = write.close().await;
         Ok(())
