@@ -1,11 +1,16 @@
 pub mod cache;
 pub mod server;
+pub mod ws_proxy;
 
 pub use cache::{
     cache_ttl_for_method, CacheStats, RpcCache, MAX_CACHE_KEY_BYTES, MAX_CACHE_VALUE_BYTES,
 };
 pub use server::{
     build_router, escape_prom_label, serve, ProxyState, StatusSnapshot, MAX_REQUEST_BODY_BYTES,
+};
+pub use ws_proxy::{
+    handle_client_ws, WsClientPermit, WsMetrics, WsStats, MAX_SUBS_PER_CLIENT, MAX_WS_CLIENTS,
+    MAX_WS_MESSAGE_BYTES,
 };
 
 #[cfg(test)]
@@ -133,6 +138,7 @@ mod tests {
         let state = ProxyState {
             pool,
             cache: Arc::new(RpcCache::new()),
+            ws_metrics: Arc::new(WsMetrics::default()),
             fee_estimator: DynamicFeeEstimator::new(),
             latest_fees: Arc::new(RwLock::new(None)),
             api_key,
@@ -408,5 +414,333 @@ mod tests {
     fn prometheus_label_escaping_prevents_metric_injection() {
         let escaped = escape_prom_label("rpc\"evil\nmetric\\x");
         assert_eq!(escaped, "rpc\\\"evil\\nmetric\\\\x");
+    }
+
+    async fn spawn_ws_upstream(
+        upstream_sub_id: u64,
+        slot: u64,
+        drop_after_first_notification: bool,
+        one_shot_signature: bool,
+        seen_methods: Arc<parking_lot::Mutex<Vec<Value>>>,
+    ) -> String {
+        use axum::extract::ws::{Message, WebSocketUpgrade};
+        use futures_util::StreamExt;
+
+        let app = Router::new().route(
+            "/",
+            axum::routing::get(move |ws: WebSocketUpgrade| {
+                let seen = Arc::clone(&seen_methods);
+                async move {
+                    ws.on_upgrade(move |mut socket| async move {
+                        while let Some(Ok(msg)) = socket.next().await {
+                            let Message::Text(text) = msg else { continue };
+                            let Ok(val) = serde_json::from_str::<Value>(text.as_str()) else {
+                                continue;
+                            };
+                            seen.lock().push(val.clone());
+                            let method = val.get("method").and_then(|m| m.as_str()).unwrap_or("");
+                            let id = val.get("id").cloned().unwrap_or(json!(1));
+                            if method.ends_with("Subscribe") {
+                                let ack = json!({
+                                    "jsonrpc": "2.0",
+                                    "result": upstream_sub_id,
+                                    "id": id
+                                });
+                                let _ = socket.send(Message::Text(ack.to_string().into())).await;
+
+                                let notif = if one_shot_signature && method == "signatureSubscribe"
+                                {
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "method": "signatureNotification",
+                                        "params": {
+                                            "subscription": upstream_sub_id,
+                                            "result": { "context": { "slot": slot }, "value": { "err": null } }
+                                        }
+                                    })
+                                } else {
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "method": "slotNotification",
+                                        "params": {
+                                            "subscription": upstream_sub_id,
+                                            "result": { "slot": slot, "parent": slot - 1, "root": slot - 32 }
+                                        }
+                                    })
+                                };
+                                let _ = socket.send(Message::Text(notif.to_string().into())).await;
+
+                                if drop_after_first_notification {
+                                    let _ = socket.send(Message::Close(None)).await;
+                                    return;
+                                }
+                            } else if method.ends_with("Unsubscribe") {
+                                let ack = json!({
+                                    "jsonrpc": "2.0",
+                                    "result": true,
+                                    "id": id
+                                });
+                                let _ = socket.send(Message::Text(ack.to_string().into())).await;
+                            }
+                        }
+                    })
+                }
+            }),
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        format!("http://{}/", addr)
+    }
+
+    #[tokio::test]
+    async fn ws_failover_replays_subscription_and_preserves_virtual_id() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+        let seen1 = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let seen2 = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let u1 = spawn_ws_upstream(42, 100, true, false, Arc::clone(&seen1)).await;
+        let u2 = spawn_ws_upstream(999, 101, false, false, Arc::clone(&seen2)).await;
+
+        let (proxy, state) = spawn_proxy(vec![("u1", u1), ("u2", u2)], None).await;
+        let ws_url = proxy.replacen("http://", "ws://", 1) + "/";
+        let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+
+        ws.send(WsMsg::Text(
+            json!({"jsonrpc":"2.0","id":7,"method":"slotSubscribe"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+
+        // 1. Original subscribe ACK returns stable virtual ID (1), not upstream 42.
+        let ack: Value =
+            serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(ack["id"], 7);
+        let virtual_id = ack["result"].as_u64().unwrap();
+        assert_eq!(virtual_id, 1);
+
+        // 2. First notification arrives from u1 with rewritten virtual ID.
+        let n1: Value =
+            serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(n1["method"], "slotNotification");
+        assert_eq!(n1["params"]["subscription"], virtual_id);
+        assert_eq!(n1["params"]["result"]["slot"], 100);
+
+        // 3. u1 closes -> proxy fails over to u2, replays silently (no duplicate ACK),
+        //    and rewrites u2's sub ID 999 back to virtual_id 1.
+        let n2: Value = tokio::time::timeout(Duration::from_secs(3), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .to_text()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .unwrap();
+        assert_eq!(n2["method"], "slotNotification");
+        assert_eq!(n2["params"]["subscription"], virtual_id);
+        assert_eq!(n2["params"]["result"]["slot"], 101);
+
+        let ws_stats = state.ws_metrics.snapshot();
+        assert_eq!(ws_stats.reconnects_total, 1);
+        assert_eq!(ws_stats.replayed_subs_total, 1);
+
+        let u2_msgs = seen2.lock();
+        assert_eq!(u2_msgs.len(), 1);
+        assert_eq!(u2_msgs[0]["method"], "slotSubscribe");
+    }
+
+    #[tokio::test]
+    async fn ws_unsubscribe_rewrites_virtual_id_to_upstream_id() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+        let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let u1 = spawn_ws_upstream(55, 200, false, false, Arc::clone(&seen)).await;
+        let (proxy, _) = spawn_proxy(vec![("u1", u1)], None).await;
+        let ws_url = proxy.replacen("http://", "ws://", 1) + "/";
+        let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+
+        ws.send(WsMsg::Text(
+            json!({"jsonrpc":"2.0","id":1,"method":"slotSubscribe"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+        let ack: Value =
+            serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        let vid = ack["result"].as_u64().unwrap();
+        let _notif = ws.next().await.unwrap().unwrap();
+
+        ws.send(WsMsg::Text(
+            json!({"jsonrpc":"2.0","id":2,"method":"slotUnsubscribe","params":[vid]})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+        let unsub_ack: Value =
+            serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(unsub_ack["result"], true);
+
+        let msgs = seen.lock();
+        assert_eq!(msgs[1]["method"], "slotUnsubscribe");
+        assert_eq!(msgs[1]["params"][0], 55);
+    }
+
+    #[tokio::test]
+    async fn ws_signature_notification_is_not_replayed_after_failover() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+        let seen1 = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let seen2 = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let u1 = spawn_ws_upstream(77, 300, true, true, Arc::clone(&seen1)).await;
+        let u2 = spawn_ws_upstream(88, 301, false, false, Arc::clone(&seen2)).await;
+
+        let (proxy, state) = spawn_proxy(vec![("u1", u1), ("u2", u2)], None).await;
+        let ws_url = proxy.replacen("http://", "ws://", 1) + "/";
+        let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+
+        ws.send(WsMsg::Text(
+            json!({"jsonrpc":"2.0","id":3,"method":"signatureSubscribe","params":["5FakeSig"]})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+
+        let _ack = ws.next().await.unwrap().unwrap();
+        let notif: Value =
+            serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(notif["method"], "signatureNotification");
+
+        // Give proxy time to detect u1 drop and fail over to u2.
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert!(state.ws_metrics.snapshot().reconnects_total >= 1);
+        assert_eq!(state.ws_metrics.snapshot().replayed_subs_total, 0);
+        assert!(seen2.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn ws_upgrade_rejects_missing_api_key() {
+        let (proxy, _) = spawn_proxy(vec![], Some("secret-ws".into())).await;
+        let ws_url = proxy.replacen("http://", "ws://", 1) + "/";
+        let err = tokio_tungstenite::connect_async(&ws_url).await.unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("401"), "expected 401 unauthorized, got {msg}");
+    }
+
+    // Regression: WS admission control rejects clients once MAX_WS_CLIENTS is reached.
+    #[tokio::test]
+    async fn ws_upgrade_returns_503_when_client_cap_reached() {
+        let (proxy, state) = spawn_proxy(vec![], None).await;
+        state
+            .ws_metrics
+            .active_clients
+            .store(MAX_WS_CLIENTS, Ordering::Relaxed);
+        let ws_url = proxy.replacen("http://", "ws://", 1) + "/";
+        let err = tokio_tungstenite::connect_async(&ws_url).await.unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("503"),
+            "expected 503 service unavailable, got {msg}"
+        );
+        assert_eq!(state.ws_metrics.snapshot().rejected_clients_total, 1);
+    }
+
+    // Regression: WS connect success must not push synthetic 0ms samples into HTTP avg_rtt_ms.
+    #[tokio::test]
+    async fn ws_connect_success_does_not_pollute_http_avg_rtt() {
+        let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let u1 = spawn_ws_upstream(10, 100, false, false, seen).await;
+        let pool = DynamicConnectionPool::new(PoolConfig::default());
+        pool.try_add_endpoint(EndpointConfig::new("u1", u1.clone()))
+            .unwrap();
+        pool.record_ws_outcome(&u1, true, None);
+        let scores = pool.get_health_scores();
+        assert_eq!(
+            scores[0].circuit_state,
+            sol_fastlane_core::CircuitState::Warming
+        );
+        assert_eq!(scores[0].avg_rtt_ms, 0.0);
+        assert!(!scores[0].is_healthy);
+    }
+
+    // Regression: passthrough RPC sharing numeric client id with an in-flight subscribe must not collide.
+    #[tokio::test]
+    async fn ws_passthrough_and_subscribe_with_same_client_id_do_not_collide() {
+        use axum::extract::ws::{Message, WebSocketUpgrade};
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+        let app = Router::new().route(
+            "/",
+            axum::routing::get(|ws: WebSocketUpgrade| async {
+                ws.on_upgrade(|mut socket| async move {
+                    let mut pending_sub_id = None;
+                    while let Some(Ok(msg)) = socket.next().await {
+                        let Message::Text(text) = msg else { continue };
+                        let val: Value = serde_json::from_str(text.as_str()).unwrap();
+                        let method = val["method"].as_str().unwrap_or("");
+                        let id = val["id"].clone();
+                        if method == "slotSubscribe" {
+                            // Hold subscribe ACK until getSlot arrives so responses complete out of order.
+                            pending_sub_id = Some(id);
+                        } else if method == "getSlot" {
+                            let slot_resp = json!({"jsonrpc":"2.0","result":483000000,"id":id});
+                            let _ = socket
+                                .send(Message::Text(slot_resp.to_string().into()))
+                                .await;
+                            if let Some(sub_id) = pending_sub_id.take() {
+                                let sub_ack = json!({"jsonrpc":"2.0","result":55,"id":sub_id});
+                                let _ =
+                                    socket.send(Message::Text(sub_ack.to_string().into())).await;
+                            }
+                        }
+                    }
+                })
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let (proxy, _) = spawn_proxy(vec![("u1", format!("http://{addr}/"))], None).await;
+        let ws_url = proxy.replacen("http://", "ws://", 1) + "/";
+        let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+
+        // Both requests use client id=1.
+        ws.send(WsMsg::Text(
+            json!({"jsonrpc":"2.0","id":1,"method":"slotSubscribe"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+        ws.send(WsMsg::Text(
+            json!({"jsonrpc":"2.0","id":1,"method":"getSlot"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+
+        let r1: Value =
+            serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        let r2: Value =
+            serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(r1["id"], 1);
+        assert_eq!(r1["result"], 483000000);
+        assert_eq!(r2["id"], 1);
+        assert_eq!(r2["result"], 1);
     }
 }

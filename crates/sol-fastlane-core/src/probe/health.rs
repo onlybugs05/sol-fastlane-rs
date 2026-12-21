@@ -134,6 +134,17 @@ impl NodeHealthTracker {
         ws_samples.push_back(sample);
     }
 
+    /// Records a WebSocket transport failure without injecting synthetic RTT values
+    /// into the HTTP latency sliding window.
+    pub fn record_ws_failure(&self, error_msg: Option<String>) {
+        self.total_requests.fetch_add(1, Ordering::Relaxed);
+        self.failed_requests.fetch_add(1, Ordering::Relaxed);
+        *self.consecutive_errors.lock() += 1;
+        if let Some(msg) = error_msg {
+            *self.last_error.lock() = Some(msg);
+        }
+    }
+
     pub fn last_slot(&self) -> u64 {
         *self.highest_seen_slot.lock()
     }

@@ -5,7 +5,7 @@ use sol_fastlane_core::{
     redact_url, DynamicConnectionPool, DynamicFeeEstimator, EndpointConfig, FeeUrgency,
     JupiterForecastEngine, JupiterQuoteParams, PoolConfig, RpcProbe, SOL_MINT, USDC_MINT,
 };
-use sol_fastlane_proxy::{serve as serve_proxy, ProxyState, RpcCache};
+use sol_fastlane_proxy::{serve as serve_proxy, ProxyState, RpcCache, WsMetrics};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -427,6 +427,7 @@ async fn main() -> anyhow::Result<()> {
 
             println!();
             println!("  rpc       http://{}/", bind_addr);
+            println!("  ws        ws://{}/", bind_addr);
             println!("  status    http://{}/api/v1/status", bind_addr);
             println!("  metrics   http://{}/metrics", bind_addr);
             println!("  health    http://{}/healthz", bind_addr);
@@ -443,6 +444,7 @@ async fn main() -> anyhow::Result<()> {
             let state = ProxyState {
                 pool: Arc::clone(&pool),
                 cache: Arc::new(RpcCache::new()),
+                ws_metrics: Arc::new(WsMetrics::default()),
                 fee_estimator,
                 latest_fees: Arc::new(parking_lot::RwLock::new(initial_fees)),
                 api_key,

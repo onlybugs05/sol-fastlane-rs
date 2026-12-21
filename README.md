@@ -106,8 +106,9 @@ cargo run --release -p sol-fastlane-cli -- serve \
   --endpoints "https://mainnet.helius-rpc.com/?api-key=YOUR_KEY,https://api.mainnet-beta.solana.com"
 ```
 - **JSON-RPC Proxy:** `POST http://127.0.0.1:8899/` (single + batch requests, short-TTL read cache, cancellation-safe singleflight deduplication, 429 cooldown failover, zero-retry deterministic TX reverts, 4 MiB body limit)
-- **Status JSON:** `GET http://127.0.0.1:8899/api/v1/status` (redacted upstream URLs)
-- **Prometheus Metrics:** `GET http://127.0.0.1:8899/metrics` (escaped labels)
+- **WebSocket Proxy:** `ws://127.0.0.1:8899/` (automatic upstream failover with silent subscription replay and stable virtual subscription IDs for `slotSubscribe`, `accountSubscribe`, `logsSubscribe`, `programSubscribe`, `signatureSubscribe`, etc.; one-shot `signatureNotification` auto-cleanup; `MAX_SUBS_PER_CLIENT=256`, `1 MiB` frame cap)
+- **Status JSON:** `GET http://127.0.0.1:8899/api/v1/status` (redacted upstream URLs + WS counters)
+- **Prometheus Metrics:** `GET http://127.0.0.1:8899/metrics` (escaped labels + WS failover/replay gauges)
 - **Health Check:** `GET http://127.0.0.1:8899/healthz`
 - **Optional Auth:** pass `--api-key <SECRET>` or set `FASTLANE_API_KEY` (required recommended when binding beyond loopback)
 

@@ -453,6 +453,35 @@ impl DynamicConnectionPool {
             .map(|(c, _, _)| c)
     }
 
+    /// Returns ranked upstream endpoints with valid `ws://` or `wss://` URLs.
+    pub fn get_ranked_ws_endpoints(&self) -> Vec<EndpointConfig> {
+        self.ranked_candidates()
+            .into_iter()
+            .map(|(c, _, _)| c)
+            .filter(|c| {
+                c.ws_url.as_deref().is_some_and(|raw| {
+                    url::Url::parse(raw)
+                        .map(|u| matches!(u.scheme(), "ws" | "wss") && u.host_str().is_some())
+                        .unwrap_or(false)
+                })
+            })
+            .collect()
+    }
+
+    /// Records a WebSocket connection/stream failure back into node health without
+    /// polluting the HTTP latency sliding window with synthetic 0ms connect samples.
+    pub fn record_ws_outcome(&self, http_url: &str, ok: bool, error_msg: Option<String>) {
+        if ok {
+            return;
+        }
+        let nodes = self.nodes.read();
+        if let Some(entry) = nodes.iter().find(|n| n.config.http_url == http_url) {
+            entry
+                .tracker
+                .record_ws_failure(error_msg.map(|m| redact_url(&m)));
+        }
+    }
+
     /// Dispatches raw JSON-RPC bytes to the healthiest upstream with live feedback,
     /// 429 cooldowns, malformed-200 rejection, and deterministic-revert fast-fail.
     pub async fn dispatch_raw_rpc(

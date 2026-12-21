@@ -2,8 +2,9 @@ use crate::cache::{
     cache_ttl_for_method, rewrite_jsonrpc_id, CacheReservation, CacheStats, CachedResponse,
     RpcCache,
 };
+use crate::ws_proxy::{handle_client_ws, WsMetrics, WsStats};
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::{DefaultBodyLimit, State, WebSocketUpgrade};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -28,6 +29,7 @@ pub const MAX_REQUEST_BODY_BYTES: usize = 4 * 1024 * 1024;
 pub struct ProxyState {
     pub pool: Arc<DynamicConnectionPool>,
     pub cache: Arc<RpcCache>,
+    pub ws_metrics: Arc<WsMetrics>,
     pub fee_estimator: DynamicFeeEstimator,
     pub latest_fees: Arc<RwLock<Option<PriorityFeePercentiles>>>,
     pub api_key: Option<String>,
@@ -37,6 +39,7 @@ pub struct ProxyState {
 pub struct StatusSnapshot {
     pub pool: PoolStats,
     pub cache: CacheStats,
+    pub ws: WsStats,
     pub endpoints: Vec<NodeHealthScore>,
     pub events: Vec<RoutingEvent>,
     pub fees: Option<PriorityFeePercentiles>,
@@ -99,12 +102,38 @@ fn unauthorized_response() -> Response {
 
 pub fn build_router(state: ProxyState) -> Router {
     Router::new()
-        .route("/", post(handle_rpc))
+        .route("/", post(handle_rpc).get(handle_ws_upgrade))
         .route("/healthz", get(handle_healthz))
         .route("/metrics", get(handle_metrics))
         .route("/api/v1/status", get(handle_status))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .with_state(state)
+}
+
+async fn handle_ws_upgrade(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if !check_auth(&state.api_key, &headers) {
+        return unauthorized_response();
+    }
+    let Some(permit) = state.ws_metrics.try_acquire_client() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "jsonrpc": "2.0",
+                "error": { "code": -32004, "message": "WebSocket client limit reached" },
+                "id": null
+            })),
+        )
+            .into_response();
+    };
+    let pool = Arc::clone(&state.pool);
+    let metrics = Arc::clone(&state.ws_metrics);
+    ws.max_message_size(crate::ws_proxy::MAX_WS_MESSAGE_BYTES)
+        .max_frame_size(crate::ws_proxy::MAX_WS_MESSAGE_BYTES)
+        .on_upgrade(move |socket| handle_client_ws(socket, pool, metrics, permit))
 }
 
 async fn handle_healthz(State(state): State<ProxyState>) -> impl IntoResponse {
@@ -129,6 +158,7 @@ async fn handle_status(State(state): State<ProxyState>, headers: HeaderMap) -> R
     Json(StatusSnapshot {
         pool: state.pool.stats(),
         cache: state.cache.stats(),
+        ws: state.ws_metrics.snapshot(),
         endpoints: state.pool.get_health_scores(),
         events: state.pool.get_events(100),
         fees: state.latest_fees.read().clone(),
@@ -143,6 +173,7 @@ async fn handle_metrics(State(state): State<ProxyState>, headers: HeaderMap) -> 
 
     let pool_stats = state.pool.stats();
     let cache_stats = state.cache.stats();
+    let ws_stats = state.ws_metrics.snapshot();
     let endpoints = state.pool.get_health_scores();
 
     let mut out = String::with_capacity(1024);
@@ -174,6 +205,38 @@ async fn handle_metrics(State(state): State<ProxyState>, headers: HeaderMap) -> 
     out.push_str(&format!(
         "sol_fastlane_cache_saved_total {}\n",
         cache_stats.upstream_calls_saved
+    ));
+
+    out.push_str("# HELP sol_fastlane_ws_active_clients Active WebSocket proxy client sessions\n");
+    out.push_str("# TYPE sol_fastlane_ws_active_clients gauge\n");
+    out.push_str(&format!(
+        "sol_fastlane_ws_active_clients {}\n",
+        ws_stats.active_clients
+    ));
+
+    out.push_str("# HELP sol_fastlane_ws_reconnects_total Total upstream WebSocket failovers\n");
+    out.push_str("# TYPE sol_fastlane_ws_reconnects_total counter\n");
+    out.push_str(&format!(
+        "sol_fastlane_ws_reconnects_total {}\n",
+        ws_stats.reconnects_total
+    ));
+
+    out.push_str(
+        "# HELP sol_fastlane_ws_replayed_subs_total Total subscriptions replayed after failover\n",
+    );
+    out.push_str("# TYPE sol_fastlane_ws_replayed_subs_total counter\n");
+    out.push_str(&format!(
+        "sol_fastlane_ws_replayed_subs_total {}\n",
+        ws_stats.replayed_subs_total
+    ));
+
+    out.push_str(
+        "# HELP sol_fastlane_ws_rejected_clients_total WebSocket upgrades rejected at client cap\n",
+    );
+    out.push_str("# TYPE sol_fastlane_ws_rejected_clients_total counter\n");
+    out.push_str(&format!(
+        "sol_fastlane_ws_rejected_clients_total {}\n",
+        ws_stats.rejected_clients_total
     ));
 
     out.push_str("# HELP sol_fastlane_endpoint_score Real-time health score (0-100)\n");

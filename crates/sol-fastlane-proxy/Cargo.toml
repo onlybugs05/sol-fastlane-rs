@@ -9,8 +9,10 @@ repository.workspace = true
 
 [dependencies]
 sol-fastlane-core = { path = "../sol-fastlane-core" }
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
+futures-util = "0.3"
 dashmap = "6.2"
 parking_lot = "0.12"
 serde = { version = "1.0", features = ["derive"] }
