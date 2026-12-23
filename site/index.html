@@ -1,0 +1,599 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>sol-fastlane — Drop-in Solana RPC &amp; WebSocket Failover Proxy</title>
+  <meta name="description" content="Open-source Rust HTTP and WebSocket failover proxy for Solana RPCs. Singleflight getLatestBlockhash caching, 429 circuit breakers, WS subscription replay, Prometheus metrics.">
+  <meta property="og:title" content="sol-fastlane">
+  <meta property="og:description" content="Drop-in HTTP + WebSocket failover proxy and singleflight read cache for Solana RPCs. Zero app rewrite.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://fastlane.hrushikeshjetti.tech/">
+  <style>
+    :root {
+      --bg: #0e1013;
+      --surface: #14171c;
+      --subtle: #1a1e25;
+      --border: #252a33;
+      --border-hi: #363d4a;
+      --text: #e7eaf0;
+      --muted: #8b94a5;
+      --faint: #636b7a;
+      --accent: #3b82f6;
+      --ok: #3fb950;
+      --warn: #d29922;
+      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
+    }
+
+    html[data-theme="light"] {
+      --bg: #f6f7f9;
+      --surface: #ffffff;
+      --subtle: #f0f2f5;
+      --border: #d7dce3;
+      --border-hi: #b7beca;
+      --text: #12151a;
+      --muted: #4b5563;
+      --faint: #6b7280;
+      --accent: #1d4ed8;
+      --ok: #1a7f37;
+      --warn: #9a6700;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: inherit; text-decoration: none; }
+
+    button {
+      font: inherit;
+      color: var(--text);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 2px;
+      cursor: pointer;
+    }
+    button:hover { border-color: var(--border-hi); background: var(--subtle); }
+    button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+    .wrap {
+      max-width: 900px;
+      margin: 0 auto;
+      border-left: 1px solid var(--border);
+      border-right: 1px solid var(--border);
+      min-height: 100vh;
+      background: var(--bg);
+    }
+
+    /* Header */
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 24px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-family: var(--mono);
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .ver {
+      font-size: 11px;
+      font-weight: 400;
+      color: var(--muted);
+      border: 1px solid var(--border);
+      padding: 1px 6px;
+      border-radius: 2px;
+    }
+    nav {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .nav-btn {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--muted);
+      padding: 4px 9px;
+      border: 1px solid transparent;
+      border-radius: 2px;
+    }
+    .nav-btn:hover { color: var(--text); border-color: var(--border); background: var(--subtle); }
+    .theme-btn {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 4px 9px;
+      color: var(--muted);
+    }
+
+    /* Hero */
+    .hero {
+      padding: 44px 24px 32px;
+      border-bottom: 1px solid var(--border);
+    }
+    h1 {
+      font-size: clamp(26px, 4vw, 36px);
+      line-height: 1.15;
+      letter-spacing: -0.03em;
+      font-weight: 700;
+      max-width: 680px;
+      margin-bottom: 14px;
+    }
+    .lead {
+      font-size: 15px;
+      color: var(--muted);
+      max-width: 640px;
+      margin-bottom: 24px;
+    }
+    .install-row {
+      display: flex;
+      align-items: stretch;
+      max-width: 720px;
+      border: 1px solid var(--border-hi);
+      border-radius: 2px;
+      background: var(--surface);
+      overflow: hidden;
+    }
+    .install-cmd {
+      flex: 1;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      padding: 11px 14px;
+      overflow-x: auto;
+      white-space: nowrap;
+      color: var(--text);
+    }
+    .prompt { color: var(--ok); user-select: none; margin-right: 6px; }
+    .copy-btn {
+      border: none;
+      border-left: 1px solid var(--border);
+      border-radius: 0;
+      font-family: var(--mono);
+      font-size: 12px;
+      padding: 0 16px;
+      color: var(--muted);
+      background: var(--subtle);
+    }
+    .copy-btn:hover { color: var(--text); }
+
+    .cta-links {
+      display: flex;
+      gap: 16px;
+      margin-top: 16px;
+      font-family: var(--mono);
+      font-size: 12px;
+      flex-wrap: wrap;
+    }
+    .cta-links a {
+      color: var(--muted);
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 1px;
+    }
+    .cta-links a:hover { color: var(--text); border-color: var(--text); }
+    .cta-links a.primary { color: var(--accent); border-color: var(--accent); }
+
+    /* Capture section */
+    .capture {
+      padding: 24px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .capture img {
+      width: 100%;
+      height: auto;
+      display: block;
+      border: 1px solid var(--border);
+      border-radius: 2px;
+    }
+    .caption {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--faint);
+      margin-top: 10px;
+    }
+
+    /* Sections */
+    section.block {
+      border-bottom: 1px solid var(--border);
+    }
+    .section-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px 24px;
+      background: var(--subtle);
+      border-bottom: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    th, td {
+      padding: 11px 24px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+    }
+    tr:last-child td { border-bottom: none; }
+    th {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--faint);
+      font-weight: 500;
+    }
+    td.num, th.num {
+      text-align: right;
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .val-ok { color: var(--ok); font-weight: 600; }
+    .val-warn { color: var(--warn); }
+
+    .note {
+      padding: 10px 24px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--faint);
+      border-top: 1px solid var(--border);
+      background: var(--surface);
+    }
+
+    /* Feature list — flat hairline rows */
+    .feat-row {
+      display: grid;
+      grid-template-columns: 220px 1fr;
+      gap: 16px;
+      padding: 14px 24px;
+      border-bottom: 1px solid var(--border);
+    }
+    .feat-row:last-child { border-bottom: none; }
+    .feat-name {
+      font-family: var(--mono);
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text);
+    }
+    .feat-desc {
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+
+    /* Code tabs */
+    .tabs {
+      display: flex;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+      padding: 0 24px;
+      gap: 4px;
+      overflow-x: auto;
+    }
+    .tab {
+      border: none;
+      border-bottom: 2px solid transparent;
+      background: transparent;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--muted);
+      padding: 10px 10px 8px;
+      border-radius: 0;
+    }
+    .tab:hover { background: transparent; color: var(--text); }
+    .tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
+    .code-wrap {
+      position: relative;
+      background: var(--surface);
+    }
+    pre {
+      padding: 18px 24px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.6;
+      overflow-x: auto;
+      color: var(--text);
+    }
+    .code-copy {
+      position: absolute;
+      top: 12px;
+      right: 16px;
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 3px 9px;
+      color: var(--muted);
+    }
+
+    /* Honest feedback band */
+    .feedback-band {
+      padding: 28px 24px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+    }
+    .feedback-band p {
+      color: var(--muted);
+      max-width: 620px;
+      margin-bottom: 12px;
+      font-size: 14px;
+    }
+    .feedback-band strong { color: var(--text); }
+
+    footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 16px 24px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--faint);
+    }
+    footer a:hover { color: var(--text); }
+
+    @media (max-width: 640px) {
+      header, .hero, .capture, .section-head, th, td, .feat-row, pre, .feedback-band, footer {
+        padding-left: 16px;
+        padding-right: 16px;
+      }
+      .tabs { padding-left: 12px; padding-right: 12px; }
+      .feat-row { grid-template-columns: 1fr; gap: 4px; }
+      .ver { display: none; }
+    }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <span>sol-fastlane</span>
+      <span class="ver">v0.1.0</span>
+    </div>
+    <nav aria-label="Primary links">
+      <a class="nav-btn" href="https://github.com/onlybugs05/sol-fastlane-rs" target="_blank" rel="noopener">GitHub</a>
+      <a class="nav-btn" href="https://github.com/onlybugs05/sol-fastlane-rs/issues" target="_blank" rel="noopener">Issues</a>
+      <button class="theme-btn" id="theme-btn" type="button">Light</button>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero">
+      <h1>Drop-in HTTP + WebSocket failover proxy for Solana.</h1>
+      <p class="lead">
+        Sit <code>sol-fastlane</code> in front of your existing RPC endpoints with zero app rewrite.
+        It handles <code>429</code> and slot-lag failover, singleflights <code>getLatestBlockhash</code>,
+        and replays dropped WebSocket subscriptions using stable virtual IDs.
+      </p>
+
+      <div class="install-row">
+        <div class="install-cmd" id="install-cmd"><span class="prompt">$</span>cargo install --git https://github.com/onlybugs05/sol-fastlane-rs sol-fastlane-cli</div>
+        <button class="copy-btn" type="button" data-copy="cargo install --git https://github.com/onlybugs05/sol-fastlane-rs sol-fastlane-cli">Copy</button>
+      </div>
+
+      <div class="cta-links">
+        <a class="primary" href="#usage">Quick start</a>
+        <a href="https://github.com/onlybugs05/sol-fastlane-rs" target="_blank" rel="noopener">Source (MIT / Apache-2.0)</a>
+        <a href="https://github.com/onlybugs05/sol-fastlane-rs/actions/workflows/ci.yml" target="_blank" rel="noopener">CI: 28/28 tests + cargo audit</a>
+      </div>
+    </section>
+
+    <section class="capture" aria-label="Live terminal capture">
+      <img src="/demo.gif" alt="Terminal recording of sol-fastlane serving real Solana mainnet-beta requests, coalescing 20 concurrent getLatestBlockhash calls into 1 upstream request, and passing WebSocket failover replay." loading="eager">
+      <div class="caption">
+        Real capture against api.mainnet-beta.solana.com on 2026-12-23 (slot 484865979). No synthetic data.
+      </div>
+    </section>
+
+    <section class="block">
+      <div class="section-head">
+        <span>Measured Capture (2026-12-23)</span>
+        <span>api.mainnet-beta.solana.com</span>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Check</th>
+            <th>Observed behavior</th>
+            <th class="num">Result</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>getLatestBlockhash</code> #1</td>
+            <td>Cold fetch from mainnet (<code>MISS</code>)</td>
+            <td class="num val-warn">219.61 ms</td>
+          </tr>
+          <tr>
+            <td><code>getLatestBlockhash</code> #2</td>
+            <td>Served within 1.5s TTL (<code>HIT</code>)</td>
+            <td class="num val-ok">0.05 ms</td>
+          </tr>
+          <tr>
+            <td>20 concurrent calls</td>
+            <td>After TTL expiry — singleflight dedup</td>
+            <td class="num val-ok">1 MISS / 19 COALESCED</td>
+          </tr>
+          <tr>
+            <td>Prometheus <code>/metrics</code></td>
+            <td>22 client RPC calls total</td>
+            <td class="num">2 upstream / 20 saved</td>
+          </tr>
+          <tr>
+            <td>WS failover replay test</td>
+            <td>Drop upstream #1, replay on #2, keep sub ID</td>
+            <td class="num val-ok">pass (0.16s)</td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="note">
+        Your upstream latency depends on region and RPC provider. Reproduce locally using the commands in the README.
+      </div>
+    </section>
+
+    <section class="block">
+      <div class="section-head">
+        <span>What It Does</span>
+        <span>Rust / Axum / Tokio</span>
+      </div>
+      <div class="feat-row">
+        <div class="feat-name">Failover &amp; circuit breaker</div>
+        <div class="feat-desc">Probes HTTP RTT and WebSocket slot jitter. Trips cooldown on HTTP <code>429</code> (<code>Retry-After</code>), rejects malformed HTML <code>200</code> pages, guards cluster tip against single-node outliers, and skips nodes behind <code>max_slot_lag</code>.</div>
+      </div>
+      <div class="feat-row">
+        <div class="feat-name">Singleflight + TTL cache</div>
+        <div class="feat-desc">Coalesces concurrent identical reads with an RAII guard so cancelled leaders wake waiting callers. Caches safe reads only (never <code>sendTransaction</code>, <code>sendBundle</code>, or <code>simulateTransaction</code>).</div>
+      </div>
+      <div class="feat-row">
+        <div class="feat-name">WebSocket replay</div>
+        <div class="feat-desc">Proxies <code>ws://</code> on the same port. Assigns stable virtual subscription IDs, silently replays active subscriptions after upstream disconnects, rewrites unsubscribe IDs, and clears one-shot <code>signatureSubscribe</code> entries after delivery.</div>
+      </div>
+      <div class="feat-row">
+        <div class="feat-name">Zero-retry revert handling</div>
+        <div class="feat-desc">Classifies deterministic simulation reverts, expired blockhashes, and already-processed errors and returns them immediately instead of burning retries and RPC credits.</div>
+      </div>
+      <div class="feat-row">
+        <div class="feat-name">Security defaults</div>
+        <div class="feat-desc">Redacts API keys from logs, errors, and status JSON. Disables HTTP redirects (<code>Policy::none</code>), caps HTTP bodies at 4 MiB and WS frames at 1 MiB, caps concurrent WS clients (512), escapes Prometheus labels, and supports <code>--api-key</code> / <code>FASTLANE_API_KEY</code>.</div>
+      </div>
+    </section>
+
+    <section class="block" id="usage">
+      <div class="section-head">
+        <span>Usage</span>
+        <span>Zero app rewrite</span>
+      </div>
+      <div class="tabs" role="tablist" aria-label="Usage snippets">
+        <button class="tab" role="tab" aria-selected="true" data-tab="cli">start proxy</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="web3js">@solana/web3.js</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="kit">@solana/kit</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="py">Python</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="anchor">Anchor.toml</button>
+      </div>
+      <div class="code-wrap">
+        <button class="code-copy" type="button" id="code-copy-btn">Copy</button>
+        <pre id="code-view"></pre>
+      </div>
+    </section>
+
+    <section class="feedback-band">
+      <p>
+        <strong>Looking for 5 Solana developers to try breaking this.</strong>
+        Run it on dev or staging in front of your existing RPC keys and open an issue with whatever breaks first or feels missing.
+      </p>
+      <div class="cta-links" style="margin-top:0">
+        <a class="primary" href="https://github.com/onlybugs05/sol-fastlane-rs/issues/new" target="_blank" rel="noopener">Open an issue</a>
+        <a href="https://github.com/onlybugs05/sol-fastlane-rs" target="_blank" rel="noopener">Read the code</a>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <span>Built by <a href="https://hrushikeshjetti.tech" target="_blank" rel="noopener">Hrushikesh Jetti</a></span>
+    <span>MIT OR Apache-2.0 • <code>sol-fastlane-rs</code></span>
+  </footer>
+</div>
+
+<script>
+(() => {
+  const SNIPPETS = {
+    cli: `sol-fastlane serve \\
+  --bind 127.0.0.1:8899 \\
+  --endpoints "https://mainnet.helius-rpc.com/?api-key=YOUR_KEY,https://api.mainnet-beta.solana.com"
+
+# Endpoints exposed:
+#   POST http://127.0.0.1:8899/             JSON-RPC proxy (single + batch)
+#   WS   ws://127.0.0.1:8899/               WebSocket proxy + replay
+#   GET  http://127.0.0.1:8899/api/v1/status
+#   GET  http://127.0.0.1:8899/metrics      Prometheus
+#   GET  http://127.0.0.1:8899/healthz`,
+    web3js: `import { Connection } from "@solana/web3.js";
+
+const connection = new Connection("http://127.0.0.1:8899", {
+  commitment: "confirmed",
+  wsEndpoint: "ws://127.0.0.1:8899",
+});
+
+const { blockhash } = await connection.getLatestBlockhash();`,
+    kit: `import { createSolanaRpc, createSolanaRpcSubscriptions } from "@solana/kit";
+
+const rpc = createSolanaRpc("http://127.0.0.1:8899");
+const subs = createSolanaRpcSubscriptions("ws://127.0.0.1:8899");`,
+    py: `from solana.rpc.api import Client
+
+client = Client("http://127.0.0.1:8899")
+print(client.get_latest_blockhash())`,
+    anchor: `[provider]
+cluster = "http://127.0.0.1:8899"
+wallet = "~/.config/solana/id.json"`
+  };
+
+  let active = "cli";
+  const view = document.getElementById("code-view");
+  const copyBtn = document.getElementById("code-copy-btn");
+
+  const render = (key) => {
+    active = key;
+    view.textContent = SNIPPETS[key];
+    document.querySelectorAll("[data-tab]").forEach((el) => {
+      el.setAttribute("aria-selected", String(el.dataset.tab === key));
+    });
+  };
+  render("cli");
+
+  document.querySelectorAll("[data-tab]").forEach((el) => {
+    el.addEventListener("click", () => render(el.dataset.tab));
+  });
+
+  const flashCopy = async (btn, text) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      const prev = btn.textContent;
+      btn.textContent = "Copied";
+      setTimeout(() => { btn.textContent = prev; }, 1200);
+    } catch {
+      btn.textContent = "Copy failed";
+    }
+  };
+
+  document.querySelector("[data-copy]").addEventListener("click", (e) => {
+    flashCopy(e.currentTarget, e.currentTarget.dataset.copy);
+  });
+  copyBtn.addEventListener("click", () => flashCopy(copyBtn, SNIPPETS[active]));
+
+  const themeBtn = document.getElementById("theme-btn");
+  const saved = localStorage.getItem("sf_theme");
+  if (saved === "light" || saved === "dark") {
+    document.documentElement.setAttribute("data-theme", saved);
+  }
+  const syncTheme = () => {
+    themeBtn.textContent = document.documentElement.getAttribute("data-theme") === "light" ? "Dark" : "Light";
+  };
+  syncTheme();
+  themeBtn.addEventListener("click", () => {
+    const next = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", next);
+    localStorage.setItem("sf_theme", next);
+    syncTheme();
+  });
+})();
+</script>
+</body>
+</html>
