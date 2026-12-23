@@ -12,14 +12,19 @@
 ### Sub-Millisecond RPC & DEX Route Latency Engine for Solana
 
 [![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg)](#license)
+[![CI](https://github.com/onlybugs05/sol-fastlane-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/onlybugs05/sol-fastlane-rs/actions/workflows/ci.yml)
+[![Tests](https://img.shields.io/badge/tests-28%2F28%20passing-brightgreen.svg)](#testing)
 [![Rust](https://img.shields.io/badge/rust-1.75%2B-orange.svg)](#)
-[![Tests](https://img.shields.io/badge/tests-8%2F8%20passing-brightgreen.svg)](#testing)
-[![P99 Latency](https://img.shields.io/badge/P99%20Latency--64.8%25-success.svg)](#benchmarks)
-[![Drop Rate](https://img.shields.io/badge/Drop%20Rate-0.0%25-blueviolet.svg)](#benchmarks)
 
-**Eliminate transaction drop rates, RPC jitter, and stale-quote reverts across the Solana network.**
+**Drop-in HTTP + WebSocket failover proxy, singleflight read cache, and latency engine for Solana.**
 
-[Quick Start](#-quick-start) • [Architecture](docs/ARCHITECTURE.md) • [Benchmarks](docs/BENCHMARKS.md) • [Integration Guide](docs/INTEGRATION_GUIDE.md) • [Grant Proposal](sol-fastlane-proposal.md)
+[Quick Start](#-quick-start) • [Architecture](docs/ARCHITECTURE.md) • [Benchmarks](docs/BENCHMARKS.md) • [Integration Guide](docs/INTEGRATION_GUIDE.md)
+
+<br />
+
+![sol-fastlane live mainnet-beta capture](docs/sol-fastlane-demo.gif)
+
+<sub>Live capture against <code>api.mainnet-beta.solana.com</code> (2026-12-23): <code>MISS 219.61ms → HIT 0.05ms</code>, 20 concurrent <code>getLatestBlockhash</code> calls coalesced to 1 upstream request, Prometheus metrics, and WS failover replay test.</sub>
 
 </div>
 
@@ -91,17 +96,19 @@ Evaluated against live Solana mainnet-beta under node degradation stress-tests (
 
 ## 🚀 Quick Start
 
-### 1. Build and Run the CLI Suite
-
+### 1. Install Globally
 ```bash
-# Build release binaries
+cargo install --git https://github.com/onlybugs05/sol-fastlane-rs sol-fastlane-cli
+```
+Or build from a local clone:
+```bash
 cargo build --release
 ```
 
 ### 2. Start the Drop-In RPC Proxy (`sol-fastlane serve`)
-Point any client (`@solana/web3.js`, `@solana/kit`, Python `solders`, Anchor CLI, bots) at `http://127.0.0.1:8899` without rewriting networking code:
+Point any client (`@solana/web3.js`, `@solana/kit`, Python `solders`, Anchor CLI, bots) at `http://127.0.0.1:8899` (and `ws://127.0.0.1:8899`) without rewriting networking code:
 ```bash
-cargo run --release -p sol-fastlane-cli -- serve \
+sol-fastlane serve \
   --bind 127.0.0.1:8899 \
   --endpoints "https://mainnet.helius-rpc.com/?api-key=YOUR_KEY,https://api.mainnet-beta.solana.com"
 ```
