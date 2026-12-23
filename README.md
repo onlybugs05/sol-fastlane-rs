@@ -18,7 +18,7 @@
 
 **Drop-in HTTP + WebSocket failover proxy, singleflight read cache, and latency engine for Solana.**
 
-[Website](https://fastlane.hrushikeshjetti.tech) • [Quick Start](#-quick-start) • [Architecture](docs/ARCHITECTURE.md) • [Benchmarks](docs/BENCHMARKS.md) • [Integration Guide](docs/INTEGRATION_GUIDE.md)
+[Website](https://sol-fastlane.hrushikeshjetti.tech) • [Quick Start](#-quick-start) • [Architecture](docs/ARCHITECTURE.md) • [Benchmarks](docs/BENCHMARKS.md) • [Integration Guide](docs/INTEGRATION_GUIDE.md)
 
 <br />
 
