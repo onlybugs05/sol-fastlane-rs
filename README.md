@@ -215,6 +215,12 @@ cargo run -p sol-fastlane-core --example anchor_dapp_integration
 
 ---
 
+## Source-Available Engineering Kits
+
+For production-tested Rust/Python perp execution engines and Solana Mobile starter kits (with full test suites and adversarial backtest reports), see **[kits.onlybugs05.xyz](https://kits.onlybugs05.xyz/)**.
+
+---
+
 ## 📄 License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT License](LICENSE-MIT) at your option.
