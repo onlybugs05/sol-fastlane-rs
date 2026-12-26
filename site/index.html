@@ -15,7 +15,7 @@
   <meta name="twitter:title" content="sol-fastlane — Drop-in Solana RPC &amp; WS Failover Proxy">
   <meta name="twitter:description" content="Singleflight getLatestBlockhash caching, 429 circuit breakers, WS subscription replay, Prometheus metrics.">
   <meta name="twitter:image" content="https://sol-fastlane.hrushikeshjetti.tech/demo.gif">
-  <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"sol-fastlane","description":"Drop-in HTTP and WebSocket failover proxy, singleflight read cache, and latency engine for Solana RPCs.","codeRepository":"https://github.com/onlybugs05/sol-fastlane-rs","programmingLanguage":"Rust","runtimePlatform":"Solana","license":"https://opensource.org/licenses/MIT","url":"https://sol-fastlane.hrushikeshjetti.tech/","author":{"@type":"Person","name":"Hrushikesh Jetti","url":"https://hrushikeshjetti.tech"}}</script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"SoftwareSourceCode","name":"sol-fastlane","description":"Drop-in HTTP and WebSocket failover proxy, singleflight read cache, and latency engine for Solana RPCs.","codeRepository":"https://github.com/onlybugs05/sol-fastlane-rs","programmingLanguage":"Rust","runtimePlatform":"Solana","license":"https://opensource.org/licenses/MIT","url":"https://sol-fastlane.hrushikeshjetti.tech/","author":{"@type":"Person","name":"Hrushikesh Jetti","url":"https://hrushikeshjetti.tech/","sameAs":["https://onlybugs05.xyz/","https://kits.onlybugs05.xyz/","https://github.com/onlybugs05","https://x.com/OnlyBugs05"]}},{"@type":"FAQPage","mainEntity":[{"@type":"Question","name":"Do I need to rewrite my Solana app to use sol-fastlane?","acceptedAnswer":{"@type":"Answer","text":"No. Point @solana/web3.js, @solana/kit, Python solana-py, or Anchor.toml to http://127.0.0.1:8899 and ws://127.0.0.1:8899. sol-fastlane transparently handles 429 failover, singleflight caching, and WebSocket replay."}},{"@type":"Question","name":"Does sol-fastlane cache sendTransaction or simulateTransaction?","acceptedAnswer":{"@type":"Answer","text":"Never. Only safe read methods such as getLatestBlockhash are cached with short TTLs and singleflight deduplication; write and simulation calls pass straight through."}},{"@type":"Question","name":"What happens when a Solana WebSocket RPC disconnects?","acceptedAnswer":{"@type":"Answer","text":"sol-fastlane assigns stable virtual subscription IDs, reconnects to a healthy upstream, and silently replays active subscriptions while rewriting unsubscribe IDs and clearing one-shot signatureSubscribe entries after delivery."}},{"@type":"Question","name":"Does it expose my RPC API keys in logs or metrics?","acceptedAnswer":{"@type":"Answer","text":"No. API keys are redacted from logs, error messages, and /api/v1/status JSON, redirects are disabled (Policy::none), Prometheus labels are escaped, and optional --api-key / FASTLANE_API_KEY auth is built in."}}]}]}</script>
   <style>
     :root {
       --bg: #0e1013;
@@ -500,6 +500,29 @@
       </div>
     </section>
 
+    <section class="block" id="faq">
+      <div class="section-head">
+        <span>FAQ</span>
+        <span>Deployment &amp; safety</span>
+      </div>
+      <div class="feat-row">
+        <div class="feat-name">Zero app rewrite?</div>
+        <div class="feat-desc">Yes — point <code>@solana/web3.js</code>, <code>@solana/kit</code>, Python <code>solana-py</code>, or <code>Anchor.toml</code> at <code>http://127.0.0.1:8899</code> and <code>ws://127.0.0.1:8899</code>.</div>
+      </div>
+      <div class="feat-row">
+        <div class="feat-name">Safe read caching?</div>
+        <div class="feat-desc">Caches safe reads like <code>getLatestBlockhash</code> only — never <code>sendTransaction</code>, <code>sendBundle</code>, or <code>simulateTransaction</code>.</div>
+      </div>
+      <div class="feat-row">
+        <div class="feat-name">WebSocket disconnects?</div>
+        <div class="feat-desc">Maintains stable virtual subscription IDs and silently replays active subscriptions on a healthy upstream RPC after any drop.</div>
+      </div>
+      <div class="feat-row">
+        <div class="feat-name">API key safety?</div>
+        <div class="feat-desc">Keys are redacted from logs, errors, and <code>/api/v1/status</code>. Optional <code>--api-key</code> / <code>FASTLANE_API_KEY</code> guards non-loopback binds.</div>
+      </div>
+    </section>
+
     <section class="feedback-band">
       <p>
         <strong>Looking for 5 Solana developers to try breaking this.</strong>
@@ -508,12 +531,14 @@
       <div class="cta-links" style="margin-top:0">
         <a class="primary" href="https://github.com/onlybugs05/sol-fastlane-rs/issues/new" target="_blank" rel="noopener">Open an issue</a>
         <a href="https://github.com/onlybugs05/sol-fastlane-rs" target="_blank" rel="noopener">Read the code</a>
+        <a href="https://onlybugs05.xyz/tools/solana-unit-converter/" target="_blank" rel="noopener">Free SOL/Lamports Tool</a>
+        <a href="https://kits.onlybugs05.xyz/solterm-rust-solana-tui/" target="_blank" rel="noopener">SolTerm Rust TUI</a>
       </div>
     </section>
   </main>
 
   <footer>
-    <span>Built by <a href="https://hrushikeshjetti.tech" target="_blank" rel="noopener">Hrushikesh Jetti</a></span>
+    <span>Built by <a href="https://hrushikeshjetti.tech/" target="_blank" rel="noopener">Hrushikesh Jetti</a> · <a href="https://onlybugs05.xyz/" target="_blank" rel="noopener">onlybugs05.xyz</a> · <a href="https://kits.onlybugs05.xyz/" target="_blank" rel="noopener">Starter Kits</a></span>
     <span>MIT OR Apache-2.0 • <code>sol-fastlane-rs</code></span>
   </footer>
 </div>
