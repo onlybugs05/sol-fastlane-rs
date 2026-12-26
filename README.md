@@ -215,9 +215,13 @@ cargo run -p sol-fastlane-core --example anchor_dapp_integration
 
 ---
 
-## Source-Available Engineering Kits
+## Source-Available Engineering Kits & Free Guides
 
 For production-tested Rust/Python perp execution engines and Solana Mobile starter kits (with full test suites and adversarial backtest reports), see **[kits.onlybugs05.xyz](https://kits.onlybugs05.xyz/)**.
+
+- **Free SOL ↔ Lamports, Rent & Priority Fee Calculator:** [onlybugs05.xyz/tools/solana-unit-converter/](https://onlybugs05.xyz/tools/solana-unit-converter/)
+- **Pure-Rust PDA & Ed25519 Curve Guide:** [onlybugs05.xyz/posts/solana-pda-ed25519-curve-check-rust/](https://onlybugs05.xyz/posts/solana-pda-ed25519-curve-check-rust/)
+- **SolTerm — Pure-Rust Solana TUI & `--json` CLI:** [kits.onlybugs05.xyz/solterm-rust-solana-tui/](https://kits.onlybugs05.xyz/solterm-rust-solana-tui/)
 
 ---
 
