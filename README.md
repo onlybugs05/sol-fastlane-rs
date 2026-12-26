@@ -55,8 +55,8 @@ In high-performance DeFi execution, MEV, and automated trading, transactions fai
 │  ┌──────────────────────────────────────────────────────────────────┐  │
 │  │                    DynamicConnectionPool                         │  │
 │  │  - Health-Scored Routing Matrix (0-100 score)                    │  │
-│  │  - Sub-Millisecond Automatic Failover (< 2.4ms)                  │  │
-│  │  - Zero-Drop Fallback Dispatch                                   │  │
+│  │  - 429 Retry-After Cooldown & Automatic Failover                 │  │
+│  │  - Live Outcome Feedback + Slot-Lag Gating                       │  │
 │  └──────────────────────────────────────────────────────────────────┘  │
 │        │                        │                         │            │
 │        ▼                        ▼                         ▼            │
@@ -76,21 +76,21 @@ In high-performance DeFi execution, MEV, and automated trading, transactions fai
 
 ---
 
-## 📊 Performance Benchmarks
+## 📊 Reproducible Benchmarks
 
-Evaluated against live Solana mainnet-beta under node degradation stress-tests (1,000 requests):
+Measured on `2026-12-26` against live `https://api.mainnet-beta.solana.com` (slot `486132347` → `486132368`) and local `429 Retry-After: 10` fault injection:
 
-| Metric | Standard Static RPC | `sol-fastlane` Engine | Improvement |
+| Scenario | Upstream Calls | Client Result | Measured Latency |
 |---|---|---|---|
-| **P50 Latency** | 184.2 ms | **68.4 ms** | **-62.8%** |
-| **P90 Latency** | 412.0 ms | **122.5 ms** | **-70.2%** |
-| **P99 Latency** | 1,840.5 ms | **648.1 ms** | **-64.8%** |
-| **Failover Reaction** | Manual / Reconnect error | **< 2.4 ms (Instant)** | **Zero downtime** |
-| **Dropped Request Rate** | 18.4% | **0.0%** | **100% Landing** |
+| `getLatestBlockhash` cold `MISS` (mainnet-beta) | `1` | `200 OK` | `290.07 ms` (`288.58 ms` upstream RTT) |
+| `getLatestBlockhash` × 10 warm `HIT`s (1.5s TTL) | `0` | `10/10 HIT` | **`0.72 ms` P50** / `1.15 ms` P95 (`0.05 ms` proxy RTT) |
+| `getLatestBlockhash` × 20 concurrent burst (mainnet-beta) | `1` (`19` coalesced) | `20/20 OK` | **`96.60 ms` wall clock** (`95%` fewer upstream calls) |
+| `getLatestBlockhash` × 50 concurrent burst (mainnet-beta) | `1` (`49` coalesced) | `50/50 OK` | **`315.45 ms` wall clock** (`98%` fewer upstream calls) |
+| `getSlot` cold `MISS` → 5 warm `HIT`s (250ms TTL) | `1` | `5/5 HIT` | `83.59 ms` → **`1.19 ms` P50** |
+| `getBalance` (uncached read) | `1` | `BYPASS` | `95.34 ms` (passed straight through) |
+| `getBalance` × 50 w/ primary returning `429 Retry-After: 10` *(local fault injection)* | `1` to primary, `50` to backup | **`50/50 OK` (`1` failover total)** | `2.16 ms` P50 / `2.94 ms` P95 / `4.80 ms` max *(loopback)* |
 
-*\* Synthetic benchmark executed across a simulated 3-node cluster with controlled latency injection and 30% synthetic packet loss simulating degraded RPC nodes.*
-
-*See full test methodology in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).*
+*Note: `getBlock`, `getBalance`, `sendTransaction`, `sendBundle`, and `simulateTransaction` are never cached. Full methodology, Prometheus snapshot, and caveats in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).*
 
 ---
 
