@@ -397,6 +397,7 @@
 
       <div class="cta-links">
         <a class="primary" href="#usage">Quick start</a>
+        <a href="https://github.com/onlybugs05/sol-fastlane-rs/releases/latest" target="_blank" rel="noopener">Prebuilt binaries</a>
         <a href="https://github.com/onlybugs05/sol-fastlane-rs" target="_blank" rel="noopener">Source (MIT / Apache-2.0)</a>
         <a href="https://github.com/onlybugs05/sol-fastlane-rs/actions/workflows/ci.yml" target="_blank" rel="noopener">CI: 28/28 tests + cargo audit</a>
       </div>
@@ -411,7 +412,7 @@
 
     <section class="block">
       <div class="section-head">
-        <span>Measured Capture (2026-12-23)</span>
+        <span>Measured Benchmarks (2026-12-26)</span>
         <span>api.mainnet-beta.solana.com</span>
       </div>
       <table>
@@ -424,34 +425,39 @@
         </thead>
         <tbody>
           <tr>
-            <td><code>getLatestBlockhash</code> #1</td>
+            <td><code>getLatestBlockhash</code> cold</td>
             <td>Cold fetch from mainnet (<code>MISS</code>)</td>
-            <td class="num val-warn">219.61 ms</td>
+            <td class="num val-warn">290.07 ms</td>
           </tr>
           <tr>
-            <td><code>getLatestBlockhash</code> #2</td>
-            <td>Served within 1.5s TTL (<code>HIT</code>)</td>
-            <td class="num val-ok">0.05 ms</td>
+            <td><code>getLatestBlockhash</code> &times; 10 warm</td>
+            <td>Within 1.5s TTL (<code>10/10 HIT</code>)</td>
+            <td class="num val-ok">0.72 ms P50 (0.05 ms proxy)</td>
           </tr>
           <tr>
             <td>20 concurrent calls</td>
             <td>After TTL expiry — singleflight dedup</td>
-            <td class="num val-ok">1 MISS / 19 COALESCED</td>
+            <td class="num val-ok">1 MISS / 19 COALESCED (96.60 ms)</td>
           </tr>
           <tr>
-            <td>Prometheus <code>/metrics</code></td>
-            <td>22 client RPC calls total</td>
-            <td class="num">2 upstream / 20 saved</td>
+            <td>50 concurrent calls</td>
+            <td>After TTL expiry — singleflight dedup</td>
+            <td class="num val-ok">1 MISS / 49 COALESCED (315.45 ms)</td>
           </tr>
           <tr>
-            <td>WS failover replay test</td>
+            <td><code>getBalance</code> &times; 50 w/ primary <code>429</code></td>
+            <td>Local fault injection (<code>Retry-After: 10</code>)</td>
+            <td class="num val-ok">50/50 OK (1 failover, 2.16 ms P50)</td>
+          </tr>
+          <tr>
+            <td>WS failover replay tests</td>
             <td>Drop upstream #1, replay on #2, keep sub ID</td>
-            <td class="num val-ok">pass (0.16s)</td>
+            <td class="num val-ok">7/7 pass (0.42s)</td>
           </tr>
         </tbody>
       </table>
       <div class="note">
-        Your upstream latency depends on region and RPC provider. Reproduce locally using the commands in the README.
+        88 mainnet reads served using 5 upstream calls (<code>sol_fastlane_cache_saved_total 83</code>). <code>getBlock</code>, <code>getBalance</code>, writes, and simulations never cache. Full methodology &amp; caveats: <a href="https://github.com/onlybugs05/sol-fastlane-rs/blob/main/docs/BENCHMARKS.md" target="_blank" rel="noopener" style="text-decoration:underline">docs/BENCHMARKS.md</a>.
       </div>
     </section>
 

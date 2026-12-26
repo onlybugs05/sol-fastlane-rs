@@ -96,13 +96,16 @@ Measured on `2026-12-26` against live `https://api.mainnet-beta.solana.com` (slo
 
 ## 🚀 Quick Start
 
-### 1. Install Globally
+### 1. Install
+**Prebuilt binary (Linux x86_64 / macOS arm64 & x86_64)** — download from [Releases](https://github.com/onlybugs05/sol-fastlane-rs/releases/latest) (with `SHA256SUMS.txt`):
+```bash
+# Example: Linux x86_64
+curl -fsSL https://github.com/onlybugs05/sol-fastlane-rs/releases/latest/download/sol-fastlane-v0.1.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
+sudo mv sol-fastlane-*/sol-fastlane /usr/local/bin/
+```
+Or install from source via Cargo:
 ```bash
 cargo install --git https://github.com/onlybugs05/sol-fastlane-rs sol-fastlane-cli
-```
-Or build from a local clone:
-```bash
-cargo build --release
 ```
 
 ### 2. Start the Drop-In RPC Proxy (`sol-fastlane serve`)
